@@ -126,7 +126,9 @@ func main() {
 		stats = struct {
 			sync.Mutex
 			updated, unchanged, added, failed int
-		}{}
+			pruneEngines                      map[string]bool
+			dryPrune                          bool
+		}{pruneEngines: map[string]bool{}}
 	)
 
 	for _, s := range cfg.Sources {
@@ -154,6 +156,12 @@ func main() {
 			stats.updated += res.changed
 			stats.unchanged += res.unchanged
 			stats.added += res.added
+			if res.pruneEngine != "" {
+				stats.pruneEngines[res.pruneEngine] = true
+			}
+			if res.wouldPrune {
+				stats.dryPrune = true
+			}
 			tag, tagColor := "OK", ansiGreen
 			if res.changed > 0 || res.added > 0 {
 				tag, tagColor = "UPDATED", ansiCyan
@@ -163,6 +171,8 @@ func main() {
 		}()
 	}
 	wg.Wait()
+
+	stats.failed += runPendingPrunes(stats.pruneEngines, stats.dryPrune)
 
 	fmt.Printf("\nSummary: updated=%d added=%d unchanged=%d failed=%d\n",
 		stats.updated, stats.added, stats.unchanged, stats.failed)
@@ -174,6 +184,46 @@ func main() {
 
 type result struct {
 	changed, added, unchanged int
+	// pruneEngine asks main to run "<engine> image prune -a -f" after all
+	// sources finish (deduped per engine, so prune runs only once).
+	pruneEngine string
+	// wouldPrune is set in -dry-run when a compose source has prune enabled.
+	wouldPrune bool
+}
+
+// runPendingPrunes runs "<engine> image prune -a -f" once per engine that had
+// at least one updated compose source with prune enabled. Running it after all
+// sources finish avoids pruning images another source still needs and avoids
+// repeating prune for every compose source. Returns the number of failures.
+func runPendingPrunes(engines map[string]bool, dryPrune bool) int {
+	if dryPrune {
+		fmt.Println("  would run image prune -a -f after an update")
+	}
+	names := make([]string, 0, len(engines))
+	for eng := range engines {
+		names = append(names, eng)
+	}
+	sort.Strings(names)
+
+	failed := 0
+	for _, eng := range names {
+		pruneArgs := []string{eng, "image", "prune", "-a", "-f"}
+		if *verbose {
+			fmt.Printf("  running %s\n", strings.Join(pruneArgs, " "))
+		}
+		out, err := runCmd("", pruneArgs)
+		if err != nil {
+			failed++
+			fmt.Printf("[%s] %-25s %v\n",
+				colorize(ansiRed, fmt.Sprintf("%-7s", "FAIL")), "prune:"+eng, err)
+			continue
+		}
+		if *verbose && out != "" {
+			fmt.Println(out)
+		}
+		fmt.Printf("  pruned unused images (%s)\n", eng)
+	}
+	return failed
 }
 
 func process(root string, s Source) (result, error) {
@@ -574,10 +624,7 @@ func processCompose(root string, s Source) (result, error) {
 			fmt.Printf("  would pull   %-20s %s\n", svc.name, svc.image)
 		}
 		fmt.Println("  would pull & recreate changed services via docker/podman compose")
-		if s.Prune {
-			fmt.Println("  would run image prune -a -f after an update")
-		}
-		return result{}, nil
+		return result{wouldPrune: s.Prune}, nil
 	}
 
 	composeArgs, engine, err := resolveComposeCommand(s)
@@ -647,19 +694,9 @@ func processCompose(root string, s Source) (result, error) {
 		}
 	}
 
+	// Prune is deferred to main so it runs once per engine after all sources finish.
 	if s.Prune && res.changed+res.added > 0 {
-		pruneArgs := []string{engine, "image", "prune", "-a", "-f"}
-		if *verbose {
-			fmt.Printf("  running %s\n", strings.Join(pruneArgs, " "))
-		}
-		out, err := runCmd(dir, pruneArgs)
-		if err != nil {
-			return res, fmt.Errorf("prune: %w", err)
-		}
-		if *verbose && out != "" {
-			fmt.Println(out)
-		}
-		fmt.Println("  pruned unused images")
+		res.pruneEngine = engine
 	}
 	return res, nil
 }

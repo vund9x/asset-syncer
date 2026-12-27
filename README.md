@@ -218,8 +218,10 @@ theo registry.
   thì phải set `engine` thủ công.
 - `prune` (tuỳ chọn, mặc định `false`): sau khi có image được pull/cập nhật
   thật sự, chạy thêm `<engine> image prune -a -f` để dọn image cũ không còn
-  dùng (`docker image prune -a -f` hoặc `podman image prune -a -f`). Không
-  chạy khi mọi thứ đã up-to-date.
+  dùng (`docker image prune -a -f` hoặc `podman image prune -a -f`). Prune được
+  gom lại và **chỉ chạy một lần cho mỗi engine** sau khi tất cả source chạy
+  xong, kể cả khi có nhiều source compose cùng bật `prune`. Không chạy khi mọi
+  thứ đã up-to-date.
   **Lưu ý:** cờ `-a` xoá **toàn bộ** image không được container nào sử dụng
   trên máy — kể cả image của stack khác đang tắt. Chỉ bật nếu bạn chấp nhận
   điều này.
@@ -236,8 +238,9 @@ Cách hoạt động:
 3. Chạy `compose pull` cho các service đã chọn.
 4. So sánh image ID trước/sau: chỉ service có image đổi (hoặc image chưa có
    trên máy) mới được đưa vào `compose up -d`.
-5. Nếu bật `prune`: chạy `<engine> image prune -a -f` (chỉ khi bước 4 có
-   thay đổi).
+5. Nếu bật `prune`: sau khi **tất cả** source chạy xong, tool chạy
+   `<engine> image prune -a -f` một lần cho mỗi engine có ít nhất một source
+   vừa thay đổi image (chỉ khi có thay đổi).
 6. Báo cáo `[added]` / `[updated]` / unchanged như các type khác.
 
 Ví dụ output trên homelab:
